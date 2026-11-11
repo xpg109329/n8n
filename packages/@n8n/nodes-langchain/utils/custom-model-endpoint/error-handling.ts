@@ -114,7 +114,7 @@ function messageFromBody(text: string): string | undefined {
 	if (parsed === UNPARSED) return text;
 	if (!isRecord(parsed) || isAlreadyClientShaped(parsed)) return undefined;
 
-	return [parsed.error_description, parsed.error, parsed.message].find(
+	return [parsed.error_description, parsed.error, parsed.message, parsed.detail].find(
 		(value): value is string => typeof value === 'string',
 	);
 }

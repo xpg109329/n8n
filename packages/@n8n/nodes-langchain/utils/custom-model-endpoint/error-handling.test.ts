@@ -39,6 +39,12 @@ describe('wrapCustomModelEndpointErrorFetch', () => {
 			{ error: 'invalid_client', error_description: 'Bad client' },
 			'Bad client',
 		],
+		['the detail a FastAPI gateway sends', { detail: 'Not authenticated' }, 'Not authenticated'],
+		[
+			'a message ahead of the detail beside it',
+			{ message: 'Subscription key is invalid', detail: 'Not authenticated' },
+			'Subscription key is invalid',
+		],
 	])('surfaces %s', async (_name, body, expected) => {
 		expect(await surfaced(JSON.stringify(body))).toBe(expected);
 	});
