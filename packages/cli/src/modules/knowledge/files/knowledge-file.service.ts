@@ -19,8 +19,10 @@ import type { Readable } from 'node:stream';
 
 import type { KnowledgeFile } from '../entities/knowledge-file.entity';
 import type { KnowledgeConsumerScope } from '../knowledge-consumer-scope';
+import { KnowledgeSandboxProviderRegistry } from '../knowledge-sandbox-provider-registry';
 import { createKnowledgeTelemetryHmac } from '../telemetry/helpers';
 import { KnowledgeFileRepository } from '../repositories/knowledge-file.repository';
+import { KnowledgeMirrorService } from '../retrieval/mirror.service';
 import { KnowledgeFileStore, type StoredKnowledgeFile } from './knowledge-file-store';
 import { KnowledgeUploadError, type KnowledgeUploadFailureReason } from './knowledge-upload.error';
 import { extractPdfText } from './pdf-text';
@@ -38,13 +40,18 @@ export interface UploadedKnowledgeFile {
  * fence its own writes need: the agents module holds its project-deletion lock
  * for the duration of the write. The context the fence hands over carries its
  * transaction and reaches the repository.
+ *
+ * The fence rejects when the consumer no longer accepts knowledge writes. The
+ * service also runs an empty write through it before and after it refreshes
+ * the sandbox mirror in the background.
  */
 export type KnowledgeWriteRunner = <T>(write: (ctx: OperationContext) => Promise<T>) => Promise<T>;
 
 /**
  * Upload, listing and deletion of the knowledge files of one consumer scope.
- * The caller owns the availability and ownership checks, and the retrieval
- * side effects (sandbox warm-up and teardown).
+ * An upload or a delete also refreshes the sandbox mirror of the scope, and
+ * the delete of the last file removes the sandbox. The caller owns the
+ * availability and ownership checks.
  */
 @Service()
 export class KnowledgeFileService {
@@ -53,6 +60,8 @@ export class KnowledgeFileService {
 	constructor(
 		private readonly fileRepository: KnowledgeFileRepository,
 		private readonly fileStore: KnowledgeFileStore,
+		private readonly mirrorService: KnowledgeMirrorService,
+		private readonly sandboxProvider: KnowledgeSandboxProviderRegistry,
 		private readonly instanceSettings: InstanceSettings,
 		private readonly globalConfig: GlobalConfig,
 		logger: Logger,
@@ -84,6 +93,8 @@ export class KnowledgeFileService {
 				throw error;
 			}
 
+			this.prewarmMirror(scope, reserveRow);
+
 			return results;
 		} finally {
 			await this.cleanupUploadTempFiles(files);
@@ -100,7 +111,11 @@ export class KnowledgeFileService {
 	}
 
 	/** Returns false when the scope has no file with this id, so nothing was deleted. */
-	async deleteFile(scope: KnowledgeConsumerScope, fileId: string): Promise<boolean> {
+	async deleteFile(
+		scope: KnowledgeConsumerScope,
+		fileId: string,
+		writeFence: KnowledgeWriteRunner,
+	): Promise<boolean> {
 		const file = await this.fileRepository.findByIdAndAgentId(fileId, scope.agentId, {});
 		if (!file) {
 			return false;
@@ -116,6 +131,12 @@ export class KnowledgeFileService {
 					error: error instanceof Error ? error.message : error,
 				});
 			});
+
+		if (await this.hasFiles(scope)) {
+			this.prewarmMirror(scope, writeFence);
+		} else {
+			await this.sandboxProvider.destroy(scope);
+		}
 
 		return true;
 	}
@@ -139,6 +160,14 @@ export class KnowledgeFileService {
 					});
 				});
 		}
+	}
+
+	private prewarmMirror(scope: KnowledgeConsumerScope, writeFence: KnowledgeWriteRunner): void {
+		// An empty write through the fence rejects when the consumer no longer accepts writes.
+		this.mirrorService.prewarmMirrorInBackground(
+			scope,
+			async () => await writeFence(async () => {}),
+		);
 	}
 
 	private async hashUploadedFile(filePath: string): Promise<string | undefined> {
