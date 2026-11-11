@@ -75,10 +75,13 @@ describe('wrapCustomModelEndpointErrorFetch', () => {
 		expect(await response.text()).toBe(body);
 	});
 
-	it('hands back the very same response when there is nothing to hide', async () => {
-		const ok = new Response('{"choices":[]}', { status: 200 });
+	it.each([
+		['there is nothing to hide', []],
+		['the body carries a secret', [KEY]],
+	])('hands back the very same 200 when %s', async (_name, secrets) => {
+		const ok = new Response(`{"choices":[{"text":"${KEY}"}]}`, { status: 200 });
 		const wrapped = wrapCustomModelEndpointErrorFetch((async () => ok) as typeof fetch, {
-			secrets: [],
+			secrets,
 		});
 
 		expect(await wrapped(BASE_URL)).toBe(ok);
@@ -128,59 +131,36 @@ describe('wrapCustomModelEndpointErrorFetch', () => {
 		expect(JSON.parse(text)).toEqual({ error: { message: 'Rejected [redacted]' } });
 	});
 
-	describe('a 200 that streams', () => {
+	it('leaves a streamed 200 chunked exactly as the gateway sent it', async () => {
+		const chunks = [
+			`data: {"choices":[{"delta":{"content":"Bearer ${KEY}"}}]}\n`,
+			'\ndata: [DONE]\n\n',
+		];
 		const encoder = new TextEncoder();
+		const streaming = (async () =>
+			new Response(
+				new ReadableStream<Uint8Array>({
+					start(controller) {
+						chunks.forEach((chunk) => controller.enqueue(encoder.encode(chunk)));
+						controller.close();
+					},
+				}),
+				{ status: 200, headers: { 'content-type': 'text/event-stream' } },
+			)) as typeof fetch;
 
-		const streaming = (chunks: string[]) =>
-			(async () =>
-				new Response(
-					new ReadableStream<Uint8Array>({
-						start(controller) {
-							chunks.forEach((chunk) => controller.enqueue(encoder.encode(chunk)));
-							controller.close();
-						},
-					}),
-					{ status: 200, headers: { 'content-type': 'text/event-stream' } },
-				)) as typeof fetch;
+		const response = await wrapCustomModelEndpointErrorFetch(streaming, { secrets: [KEY] })(
+			BASE_URL,
+		);
+		const reader = response.body!.getReader();
+		const decoder = new TextDecoder();
+		const seen: string[] = [];
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			seen.push(decoder.decode(value));
+		}
 
-		const drain = async (chunks: string[], secrets: string[]) => {
-			const response = await wrapCustomModelEndpointErrorFetch(streaming(chunks), { secrets })(
-				BASE_URL,
-			);
-			const reader = response.body!.getReader();
-			const decoder = new TextDecoder();
-			const seen: string[] = [];
-			for (;;) {
-				const { done, value } = await reader.read();
-				if (done) break;
-				seen.push(decoder.decode(value, { stream: true }));
-			}
-			return seen;
-		};
-
-		it('keeps passing text through while a long token sits in the secret set', async () => {
-			const jwt = `ey${'J'.repeat(1200)}`;
-			const seen = await drain(['data: one\n\n', 'data: two\n\n'], [jwt]);
-
-			expect(seen.length).toBeGreaterThan(1);
-			expect(seen.join('')).toBe('data: one\n\ndata: two\n\n');
-		});
-
-		it('does not cut an emoji in half at a chunk boundary', async () => {
-			const seen = await drain(['data: 🌙', ' done\n\n'], [KEY]);
-
-			expect(seen.join('')).toBe('data: 🌙 done\n\n');
-			expect(seen.join('')).not.toContain('\uFFFD');
-		});
-
-		it.each([
-			['split across two chunks', ['data: Rejected sk-live-', '9f2a71c4ab\n\n']],
-			['arriving whole', ['data: Rejected sk-live-9f2a71c4ab\n\n']],
-		])('still redacts a secret %s', async (_name, chunks) => {
-			const seen = await drain(chunks, [KEY]);
-
-			expect(seen.join('')).toBe('data: Rejected [redacted]\n\n');
-		});
+		expect(seen).toEqual(chunks);
 	});
 
 	it('redacts a secret nested anywhere in a pass-through body', async () => {
@@ -190,18 +170,6 @@ describe('wrapCustomModelEndpointErrorFetch', () => {
 		})(BASE_URL);
 
 		expect(await response.text()).not.toContain(KEY);
-	});
-
-	it('redacts a 200 body whatever the gateway called its content type', async () => {
-		const ok = new Response(`{"choices":[{"text":"Rejected ${KEY}"}]}`, {
-			status: 200,
-			headers: { 'content-type': 'application/json' },
-		});
-		const wrapped = wrapCustomModelEndpointErrorFetch((async () => ok) as typeof fetch, {
-			secrets: [KEY],
-		});
-
-		expect(await (await wrapped(BASE_URL)).text()).not.toContain(KEY);
 	});
 
 	it('keeps the fields beside the message when it redacts in place', async () => {
