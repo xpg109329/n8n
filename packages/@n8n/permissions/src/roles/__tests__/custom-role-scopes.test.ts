@@ -59,6 +59,7 @@ describe('Agent package export scope', () => {
 			'read',
 			'create',
 			'update',
+			'delete',
 			'publish',
 			'unpublish',
 		]);

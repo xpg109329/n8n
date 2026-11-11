@@ -127,6 +127,23 @@ type DraftAgentCreateOptions = {
 
 export type AgentCreationResult = AgentCreationState & { agent: ProjectAgent };
 
+/**
+ * Metadata of a deleted agent, captured before the row is removed.
+ * `Repository.remove` clears the entity's id, so the snapshot must be
+ * composed first.
+ */
+export type DeletedAgentSnapshot = Pick<
+	ProjectAgent,
+	| 'id'
+	| 'name'
+	| 'projectId'
+	| 'availableInMCP'
+	| 'versionId'
+	| 'activeVersionId'
+	| 'createdAt'
+	| 'updatedAt'
+>;
+
 @Service()
 export class AgentsService {
 	constructor(
@@ -762,16 +779,41 @@ export class AgentsService {
 		return agents.filter((agent) => agent.activeVersionId !== null);
 	}
 
-	async delete(agentId: string, projectId: string): Promise<boolean> {
-		const agent = await this.agentRepository.findByIdAndProjectId(agentId, projectId);
+	/**
+	 * Deletes an agent and its associated resources, and returns the removed
+	 * agent's metadata so callers can report what was deleted. `projectId`
+	 * scopes the lookup to a project (internal REST, MCP); without it the
+	 * agent is resolved by ID alone (Public API, where `@ProjectScope` has
+	 * already authorized the user against the agent's project). Returns
+	 * `null` when the agent does not exist or is an instance agent.
+	 */
+	async delete(agentId: string, projectId?: string): Promise<DeletedAgentSnapshot | null> {
+		const agent = projectId
+			? await this.agentRepository.findByIdAndProjectId(agentId, projectId)
+			: await this.agentRepository.findById(agentId);
 
 		if (!agent) {
-			return false;
+			return null;
 		}
 
-		await this.deleteKnowledgeFiles(projectId, agentId);
+		const snapshot: DeletedAgentSnapshot = {
+			id: agent.id,
+			name: agent.name,
+			projectId: agent.projectId,
+			availableInMCP: agent.availableInMCP,
+			versionId: agent.versionId,
+			activeVersionId: agent.activeVersionId,
+			createdAt: agent.createdAt,
+			updatedAt: agent.updatedAt,
+		};
 
-		await this.agentKnowledgeService.destroyKnowledgeSandbox(projectId, agentId);
+		// Cleanup is keyed to the agent's own project, so the Public API path
+		// (no `projectId` argument) cleans up the same as the project-scoped one.
+		const { projectId: agentProjectId } = agent;
+
+		await this.deleteKnowledgeFiles(agentProjectId, agentId);
+
+		await this.agentKnowledgeService.destroyKnowledgeSandbox(agentProjectId, agentId);
 
 		await this.deleteChatAttachments(agentId);
 
@@ -788,17 +830,17 @@ export class AgentsService {
 
 		this.runtimeCacheService.clearRuntimes(agentId);
 
-		await this.subAgentCleanupService.removeSubAgentFromParents(agentId, projectId);
+		await this.subAgentCleanupService.removeSubAgentFromParents(agentId, agentProjectId);
 
-		this.eventService.emit('agent-deleted', { agentId, projectId });
+		this.eventService.emit('agent-deleted', { agentId, projectId: agentProjectId });
 
 		await this.stopDeletedAgentTasks(agentId);
 
 		await this.clearDeletedAgentTestChats(agentId);
 
-		this.logger.debug('Deleted SDK agent', { agentId, projectId });
+		this.logger.debug('Deleted SDK agent', { agentId, projectId: agentProjectId });
 
-		return true;
+		return snapshot;
 	}
 
 	private async prepareInitialConfig(

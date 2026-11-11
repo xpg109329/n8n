@@ -3172,7 +3172,7 @@ describe('McpAgentToolsService', () => {
 
 	describe('delete_agent', () => {
 		it('deletes an existing agent', async () => {
-			agentsService.delete.mockResolvedValue(true);
+			agentsService.delete.mockResolvedValue({ id: 'agent-1', projectId: 'project-1' } as never);
 
 			const result = await callTool('delete_agent', { projectId: 'project-1', agentId: 'agent-1' });
 
@@ -3181,7 +3181,7 @@ describe('McpAgentToolsService', () => {
 		});
 
 		it('returns an error result when the agent does not exist', async () => {
-			agentsService.delete.mockResolvedValue(false);
+			agentsService.delete.mockResolvedValue(null);
 
 			const result = await callTool('delete_agent', { projectId: 'project-1', agentId: 'nope' });
 
