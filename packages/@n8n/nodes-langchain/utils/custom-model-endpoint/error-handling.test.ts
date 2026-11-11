@@ -25,6 +25,7 @@ const surfaced = async (body: string, secrets: string[] = []) => {
 };
 
 const html = (inner: string) => `<html><body>${inner}</body></html>`;
+const titled = (title: string) => `<html><head><title>${title}</title></head></html>`;
 
 describe('wrapCustomModelEndpointErrorFetch', () => {
 	it.each([
@@ -54,7 +55,7 @@ describe('wrapCustomModelEndpointErrorFetch', () => {
 		['a body that never parsed as JSON', '{oops', '{oops'],
 		[
 			'the title of an HTML error page',
-			'<html><head><title>503 Service Unavailable</title></head></html>',
+			titled('503 Service Unavailable'),
 			'503 Service Unavailable',
 		],
 		[
@@ -64,6 +65,19 @@ describe('wrapCustomModelEndpointErrorFetch', () => {
 		],
 	])('surfaces %s', async (_name, body, expected) => {
 		expect(await surfaced(body)).toBe(expected);
+	});
+
+	it.each([
+		['&amp;', '&'],
+		['&lt;', '<'],
+		['&gt;', '>'],
+		['&quot;', '"'],
+		['&apos;', "'"],
+		['&#8212;', '\u2014'],
+		['&#x2014;', '\u2014'],
+		['&nbsp;', '&nbsp;'],
+	])('decodes %s out of an HTML error page', async (entity, decoded) => {
+		expect(await surfaced(titled(`Denied ${entity}`))).toBe(`Denied ${decoded}`);
 	});
 
 	it.each([

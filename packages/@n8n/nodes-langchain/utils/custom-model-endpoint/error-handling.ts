@@ -100,9 +100,29 @@ function redactSerialised(text: string, secrets: string[]): string {
 	});
 }
 
+const NAMED_ENTITIES: Record<string, string> = {
+	amp: '&',
+	lt: '<',
+	gt: '>',
+	quot: '"',
+	apos: "'",
+};
+
+function decodeEntities(text: string): string {
+	return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (entity: string, body: string) => {
+		const named = NAMED_ENTITIES[body.toLowerCase()];
+		if (named !== undefined) return named;
+
+		const code = /^#x/i.test(body) ? Number.parseInt(body.slice(2), 16) : Number(body.slice(1));
+		return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : entity;
+	});
+}
+
 function messageFromHtml(text: string): string | undefined {
 	const title = /<title[^>]*>([^<]+)<\/title>/i.exec(text)?.[1];
-	const flattened = (title ?? text.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+	const flattened = decodeEntities(title ?? text.replace(/<[^>]*>/g, ' '))
+		.replace(/\s+/g, ' ')
+		.trim();
 	return flattened.length > 0 ? flattened : undefined;
 }
 
