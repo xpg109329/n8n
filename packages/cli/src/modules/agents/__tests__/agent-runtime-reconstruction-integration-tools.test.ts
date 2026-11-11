@@ -409,6 +409,7 @@ describe('AgentRuntimeReconstructionService integration tools', () => {
 			mock<N8nChatFlagService>(),
 			mock<AgentDefinitionService>(),
 			mock<FolderService>(),
+			mock(),
 		);
 		service = agentExecutionOrchestratorService;
 		markSharedTestSetupAsUsed(

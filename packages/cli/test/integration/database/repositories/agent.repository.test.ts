@@ -211,6 +211,7 @@ describe('AgentRepository', () => {
 				mock(),
 				definitionService,
 				mock<FolderService>(),
+				mock(),
 			);
 			const person = Object.assign(new Person(), { firstName: 'Test', lastName: 'User' });
 			const id = uuid();
