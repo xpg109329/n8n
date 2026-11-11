@@ -68,16 +68,16 @@ describe('wrapCustomModelEndpointErrorFetch', () => {
 	});
 
 	it.each([
-		['&amp;', '&'],
-		['&lt;', '<'],
-		['&gt;', '>'],
-		['&quot;', '"'],
-		['&apos;', "'"],
-		['&#8212;', '\u2014'],
-		['&#x2014;', '\u2014'],
-		['&nbsp;', '&nbsp;'],
-	])('decodes %s out of an HTML error page', async (entity, decoded) => {
-		expect(await surfaced(titled(`Denied ${entity}`))).toBe(`Denied ${decoded}`);
+		['&amp;', 'Denied & here'],
+		['&lt;', 'Denied < here'],
+		['&gt;', 'Denied > here'],
+		['&quot;', 'Denied " here'],
+		['&apos;', "Denied ' here"],
+		['&#8212;', 'Denied \u2014 here'],
+		['&#x2014;', 'Denied \u2014 here'],
+		['&nbsp;', 'Denied here'],
+	])('decodes %s out of an HTML error page', async (entity, expected) => {
+		expect(await surfaced(titled(`Denied ${entity} here`))).toBe(expected);
 	});
 
 	it.each([
