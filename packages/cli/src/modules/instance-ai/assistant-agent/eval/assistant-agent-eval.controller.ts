@@ -5,15 +5,18 @@ import {
 	InstanceAiEvalCredentialTestTargetRequest,
 	InstanceAiEvalExportExecutionRequest,
 	InstanceAiEvalRestoreExecutionRequest,
+	InstanceAiEvalRestoreThreadRequest,
 	InstanceAiEvalSeedDataTableRowsRequest,
 } from '@n8n/api-types';
 import type { InstanceAiEvalThreadMemoryResponse } from '@n8n/api-types';
 import { AuthenticatedRequest, type User } from '@n8n/db';
 import { Body, Delete, Get, GlobalScope, Param, Post, Put, RestController } from '@n8n/decorators';
 import { ForbiddenError } from '@n8n/errors';
+import { clearedAgentBuilderTargetMetadata } from '@n8n/instance-ai';
 import type { Response } from 'express';
 
 import { SystemAgentEvalService } from '@/modules/agents/system-agents/system-agent-eval.service';
+import { SystemAgentThreadMetadataService } from '@/modules/agents/system-agents/system-agent-thread-metadata.service';
 
 import { AssistantEvalThreadMemoryService } from './assistant-eval-thread-memory.service';
 import { EvalAssistantTurnOverrides } from './eval-assistant-turn-overrides';
@@ -41,6 +44,7 @@ export class AssistantAgentEvalController {
 		private readonly threadMemory: AssistantEvalThreadMemoryService,
 		private readonly evalThreadRestore: EvalThreadRestoreService,
 		private readonly failedExecutionPortability: FailedExecutionPortabilityService,
+		private readonly threadMetadata: SystemAgentThreadMetadataService,
 	) {}
 
 	/** Create the thread before its first message, so the harness can set it up first. */
@@ -172,6 +176,89 @@ export class AssistantAgentEvalController {
 			payload.workflowId,
 			payload.envelope,
 		);
+	}
+
+	/**
+	 * Start the thread mid-conversation: recreate the artifacts of the seed,
+	 * then write its earlier messages. The steps run in the order of the
+	 * restore route of the current runtime.
+	 */
+	@Post('/eval/restore-thread')
+	@GlobalScope('instanceAi:manage')
+	async restoreThread(
+		req: AuthenticatedRequest,
+		_res: Response,
+		@Body payload: InstanceAiEvalRestoreThreadRequest,
+	) {
+		this.requireInstanceAiEnabled();
+		const { projectId } = await this.getThread(req.user, payload.threadId);
+		// Seed node credentials resolve within the pinned credential view of the thread.
+		const allowedCredentialIds = this.credentialAllowlists.get(payload.threadId);
+		// The service rolls back its own partial work. The steps below cannot roll
+		// back the messages, so they come last.
+		const seed = await this.evalThreadRestore.restoreSeedArtifacts(
+			payload,
+			projectId,
+			req.user,
+			allowedCredentialIds ? new Set(allowedCredentialIds) : undefined,
+		);
+		let restored = 0;
+		// Kept so that a failed message write can undo the binding.
+		let priorMetadata: Record<string, unknown> | undefined;
+		let bindingWritten = false;
+		try {
+			if (seed.agentBuilderBinding || payload.messages.length > 0) {
+				// The memory row comes with the first turn. The binding and the messages need it now.
+				await this.threadMemory.ensureThread(req.user, payload.threadId);
+			}
+			// Bind the seeded agents, or the live turn rejects their refs as unknown agents.
+			if (seed.agentBuilderBinding) {
+				const binding = seed.agentBuilderBinding;
+				await this.threadMetadata.patch(
+					ASSISTANT_AGENT_ID,
+					req.user,
+					payload.threadId,
+					(metadata) => {
+						priorMetadata = metadata;
+						return { ...metadata, ...binding };
+					},
+				);
+				bindingWritten = true;
+			}
+			// A data-table-only seed sends no messages.
+			if (payload.messages.length > 0) {
+				({ restored } = await this.threadMemory.restoreThreadMessages(
+					req.user,
+					payload.threadId,
+					payload.messages,
+				));
+			}
+		} catch (error) {
+			if (bindingWritten) {
+				try {
+					// Put the binding keys back to their prior values. An absent key drops out of the stored JSON.
+					await this.threadMetadata.patch(
+						ASSISTANT_AGENT_ID,
+						req.user,
+						payload.threadId,
+						(metadata) => ({ ...metadata, ...clearedAgentBuilderTargetMetadata(priorMetadata) }),
+					);
+				} catch {
+					// Best-effort: do not hide the error that caused the rollback.
+				}
+			}
+			await seed.rollback();
+			throw error;
+		}
+		return {
+			ok: true,
+			threadId: payload.threadId,
+			restored,
+			workflowIds: seed.workflowIds,
+			dataTableIds: seed.dataTableIds,
+			agentIds: seed.agentIds,
+			folderIds: seed.folderIds,
+		};
 	}
 
 	/** Reset the rows of an existing data table in the thread's project. */

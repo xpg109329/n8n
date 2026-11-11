@@ -1,4 +1,4 @@
-import type { ObservationLogEntry } from '@n8n/agents';
+import type { AgentDbMessage, ObservationLogEntry } from '@n8n/agents';
 import type { User } from '@n8n/db';
 import { Service } from '@n8n/di';
 
@@ -82,5 +82,35 @@ export class SystemAgentEvalService {
 				lastObservedAt: cursor.lastObservedAt,
 			},
 		};
+	}
+
+	/**
+	 * Create the memory row of the thread in the system chat resource of the
+	 * user, as the first turn does. An existing row stays as it is. The caller
+	 * checks thread access first.
+	 */
+	async ensureMemoryThread(agentId: string, user: User, threadId: string): Promise<void> {
+		await this.n8nMemory.getImplementation(agentId).saveThread({
+			id: threadId,
+			resourceId: this.systemAgents.resourceIdFor(user),
+		});
+	}
+
+	/**
+	 * Write messages into the memory of the thread, so the next turn loads them
+	 * as history. The caller checks thread access first.
+	 */
+	async saveMessages(
+		agentId: string,
+		user: User,
+		threadId: string,
+		messages: AgentDbMessage[],
+	): Promise<void> {
+		// The turns of the user use this resource, and the history load filters by it.
+		await this.n8nMemory.getImplementation(agentId).saveMessages({
+			threadId,
+			resourceId: this.systemAgents.resourceIdFor(user),
+			messages,
+		});
 	}
 }
