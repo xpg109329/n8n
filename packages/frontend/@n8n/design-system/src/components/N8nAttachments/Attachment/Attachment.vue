@@ -221,7 +221,9 @@ const hasImagePreview = computed(
 				/>
 			</div>
 			<component :is="href ? 'div' : 'figcaption'" :class="$style.caption" :title="fileName">
-				<span :class="$style.srOnly">{{ fileName }}</span>
+				<span :class="$style.srOnly">
+					{{ fileName }}{{ sizeBytes !== undefined ? ` • ${formatBytes(sizeBytes)}` : '' }}
+				</span>
 				<span
 					ref="captionViewport"
 					:class="[
@@ -238,10 +240,9 @@ const hasImagePreview = computed(
 						size="xsmall"
 						:class="[$style.fileName, { [$style.scrolling]: isHovered && marqueeDistance > 0 }]"
 						@transitionend="finishReturn"
+						>{{ isHovered || isReturning ? fileName : displayFileName
+						}}{{ sizeBytes !== undefined ? ` • ${formatBytes(sizeBytes)}` : '' }}</N8nText
 					>
-						{{ fileName }}
-						{{ sizeBytes ? ` • ${formatBytes(sizeBytes)}` : null }}
-					</N8nText>
 				</span>
 			</component>
 		</component>
